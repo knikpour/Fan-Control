@@ -1,0 +1,26 @@
+# Fan-Control curve configuration
+#
+# One point per line:  <temperature in C>:<fan speed in %>
+# Speeds between points are interpolated. Below the first point the first
+# speed is used; above the last point the last speed is used.
+# The file is read once, when Fan-Control starts. After editing it run
+#   Fan-Control.exe /restart
+#
+# Safety rules that apply whatever is written here:
+#   - fan speed never decreases as temperature rises
+#   - at 99 C and above the fans run at 100 %
+#   - a missing or unreadable section falls back to the built-in curve
+
+[CPU]
+40:30
+50:45
+60:65
+70:85
+80:100
+
+[GPU]
+40:30
+50:45
+60:70
+75:90
+85:100

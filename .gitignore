@@ -161,3 +161,7 @@ $RECYCLE.BIN/
 .AppleDouble
 .LSOverride
 ._*
+
+# Fan-Control runtime log and test binaries
+Fan-Control.log
+test_fan_logic
