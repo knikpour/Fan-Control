@@ -53,7 +53,7 @@ static const char DEFAULT_CONFIG_TEXT[] =
     "#   - a missing or unreadable section falls back to the built-in curve\r\n"
     "#\r\n"
     "# Battery charge limit (optional): remove the '#' in front of \"limit\" at the\r\n"
-    "# end of this file. Allowed values are 60 to 100; 100 means no limit. Without\r\n"
+    "# end of this file. Allowed values are 0 to 100; 100 means no limit. Without\r\n"
     "# that line Fan-Control does not touch the battery settings.\r\n"
     "\r\n"
     "[CPU]\r\n"
@@ -121,7 +121,7 @@ static int g_modeRetryIn = 0;            // cycles until that retry
 static int g_modeRetryInterval = 1;      // doubles after each failed retry
 static bool g_reapplyRequested = false;  // set on resume: re-enter fixed mode and rewrite speeds
 
-static int g_chargeLimit = 0;            // battery charge limit from the config, 0 = leave the battery alone
+static int g_chargeLimit = fan::NO_CHARGE_LIMIT; // battery charge limit from the config (0 is a valid limit)
 static int g_chargeAttemptsLeft = 0;     // > 0: the limit still has to be set
 static int g_chargeRetryIn = 0;          // cycles until the next try
 
@@ -707,7 +707,7 @@ static void HandBackFans() {
 // Asks for the configured limit to be sent on the next control cycle. Does
 // nothing if the config has no limit: the battery settings are then never touched.
 static void RequestChargeLimit() {
-    if (g_chargeLimit <= 0) return;
+    if (g_chargeLimit == fan::NO_CHARGE_LIMIT) return;
     g_chargeAttemptsLeft = CHARGE_LIMIT_ATTEMPTS;
     g_chargeRetryIn = 0;
 }

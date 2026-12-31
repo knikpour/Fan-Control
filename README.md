@@ -85,8 +85,11 @@ To stop charging at a chosen level, add this to the same file and run
 limit = 60
 ```
 
-- Allowed values are 60 to 100. 100 means no limit (standard charging). Any other value is
+- Allowed values are 0 to 100. 100 means no limit (standard charging). Any other value is
   ignored and reported in the log.
+- Low values are sent as written, but the laptop may not honour them: the Linux driver for
+  these laptops only allows 60 and above. A low limit also leaves little charge for use on
+  battery.
 - Without a `limit` line the program does not touch the battery settings. Removing the line
   does not lift a limit that is already set; use `limit = 100` for that.
 - The limit is set at start-up and again after sleep, then read back to check it. The result

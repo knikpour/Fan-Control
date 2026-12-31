@@ -202,8 +202,8 @@ static int LimitOf(const std::string& batteryLines) {
 
 static void TestChargeLimitConfig() {
     // Not configured: nothing to set, and nothing reported as wrong.
-    CHECK_EQ(Load(SAMPLE).parsed.chargeLimit, 0);
-    CHECK_EQ(LimitOf("#limit = 60\r\n"), 0);
+    CHECK_EQ(Load(SAMPLE).parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
+    CHECK_EQ(LimitOf("#limit = 60\r\n"), fan::NO_CHARGE_LIMIT);
 
     const char* const good[] = { "limit = 60", "limit=60", "LIMIT : 60", "\tLimit = 60 %  # comment", "limit = 60%" };
     for (const char* text : good) {
@@ -214,25 +214,28 @@ static void TestChargeLimitConfig() {
         CHECK(SameAsDefault(l.tables)); // the curves are unaffected
     }
     CHECK_EQ(LimitOf("limit = 100"), 100);
+    CHECK_EQ(LimitOf("limit = 59"), 59);
+    CHECK_EQ(LimitOf("limit = 0"), 0); // a real limit, not "not configured"
     CHECK_EQ(LimitOf("limit = 60\nlimit = 80\n"), 80); // the last one counts
 
-    const char* const bad[] = { "limit = 59", "limit = 101", "limit = 0", "limit = -60", "limit = 60.5", "limit = 60 70",
+    const char* const bad[] = { "limit = 101", "limit = -1", "limit = -60", "limit = 60.5", "limit = 60 70",
         "limit =", "limit", "limit 60", "= 60", "limits = 60", "60", "60:80", "limit = 99999", "limit = 60%%" };
     for (const char* text : bad) {
         const Loaded l = Load(std::string(SAMPLE) + "[BATTERY]\n" + text);
-        CHECK_EQ(l.parsed.chargeLimit, 0);
+        CHECK_EQ(l.parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
         CHECK(l.parsed.badChargeLimit);
         CHECK_EQ(l.parsed.badLines, 1);
         CHECK(SameAsDefault(l.tables));
     }
 
     // Only valid inside [BATTERY], and curve points are not valid there.
-    CHECK_EQ(Load("limit = 60\n" + std::string(SAMPLE)).parsed.chargeLimit, 0);
-    CHECK_EQ(Load(std::string(SAMPLE) + "limit = 60\n").parsed.chargeLimit, 0);
+    CHECK_EQ(Load("limit = 60\n" + std::string(SAMPLE)).parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
+    CHECK_EQ(Load(std::string(SAMPLE) + "limit = 60\n").parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
     CHECK_EQ(Load("[BATTERY]\nlimit = 60\n" + std::string(SAMPLE)).parsed.cpuCount, 5);
 }
 
 static void TestChargeLimitReadBack() {
+    CHECK_EQ(fan::ChargePolicyFor(0), 4);
     CHECK_EQ(fan::ChargePolicyFor(60), 4);
     CHECK_EQ(fan::ChargePolicyFor(99), 4);
     CHECK_EQ(fan::ChargePolicyFor(100), 0);

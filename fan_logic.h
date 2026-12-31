@@ -29,7 +29,8 @@ constexpr int HYSTERESIS_C = 3;              // temperature must fall this far b
 constexpr int SENSOR_GRACE_CYCLES = 5;       // failed reads tolerated before the fail-safe
 
 // Battery charge limit accepted in the config, in percent.
-constexpr int MIN_CHARGE_LIMIT = 60;
+constexpr int NO_CHARGE_LIMIT = -1;          // not configured: leave the battery alone
+constexpr int MIN_CHARGE_LIMIT = 0;
 constexpr int MAX_CHARGE_LIMIT = 100;        // 100 = no limit (standard charging)
 
 struct CurvePoint {
@@ -152,7 +153,7 @@ struct ParseResult {
     int cpuCount = 0;
     CurvePoint gpu[MAX_CURVE_POINTS];
     int gpuCount = 0;
-    int chargeLimit = 0;       // battery charge limit in %, 0 = not configured
+    int chargeLimit = NO_CHARGE_LIMIT; // battery charge limit in %
     bool badChargeLimit = false; // a line in [BATTERY] was rejected
     int badLines = 0;          // lines that were rejected
     int firstBadLine = 0;      // 1-based line number of the first rejected line
