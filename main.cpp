@@ -30,6 +30,7 @@ static constexpr int EVENT_CHARS = 160;
 static constexpr int WMI_RECONNECT_AFTER_CYCLES = 15;  // first reconnect after 30 s of failing WMI calls
 static constexpr int WMI_RECONNECT_MAX_CYCLES = 150;   // the wait doubles after each attempt, up to 5 minutes
 static constexpr int MODE_RETRY_MAX_CYCLES = 150;      // same for retrying the switch to fixed mode
+static constexpr int CHARGE_LIMIT_ATTEMPTS = 6;        // tries to set the battery charge limit (over about a minute)
 
 // Process exit codes (also what "/stop" returns for the instance it stopped).
 static constexpr int EXIT_OK = 0;
@@ -50,6 +51,10 @@ static const char DEFAULT_CONFIG_TEXT[] =
     "#   - fan speed never decreases as temperature rises\r\n"
     "#   - at 99 C and above the fans run at 100 %\r\n"
     "#   - a missing or unreadable section falls back to the built-in curve\r\n"
+    "#\r\n"
+    "# Battery charge limit (optional): remove the '#' in front of \"limit\" at the\r\n"
+    "# end of this file. Allowed values are 60 to 100; 100 means no limit. Without\r\n"
+    "# that line Fan-Control does not touch the battery settings.\r\n"
     "\r\n"
     "[CPU]\r\n"
     "40:30\r\n"
@@ -63,7 +68,10 @@ static const char DEFAULT_CONFIG_TEXT[] =
     "50:45\r\n"
     "60:70\r\n"
     "75:90\r\n"
-    "85:100\r\n";
+    "85:100\r\n"
+    "\r\n"
+    "[BATTERY]\r\n"
+    "#limit = 60\r\n";
 
 // ---------------------------------------------------------------------------
 // Global state (single-threaded: everything runs on the main thread)
@@ -80,6 +88,10 @@ struct WmiContext {
     BSTR methodSetGPUFanDuty = nullptr;
     BSTR methodGetCpuTemp = nullptr;
     BSTR methodGetGpuTemp = nullptr;
+    BSTR methodSetChargePolicy = nullptr;
+    BSTR methodSetChargeStop = nullptr;
+    BSTR methodGetChargePolicy = nullptr;
+    BSTR methodGetChargeStop = nullptr;
     BSTR bstrGetClass = nullptr;
     BSTR bstrSetClass = nullptr;
 
@@ -108,6 +120,10 @@ static bool g_fixedModePending = false;  // the last switch to fixed mode failed
 static int g_modeRetryIn = 0;            // cycles until that retry
 static int g_modeRetryInterval = 1;      // doubles after each failed retry
 static bool g_reapplyRequested = false;  // set on resume: re-enter fixed mode and rewrite speeds
+
+static int g_chargeLimit = 0;            // battery charge limit from the config, 0 = leave the battery alone
+static int g_chargeAttemptsLeft = 0;     // > 0: the limit still has to be set
+static int g_chargeRetryIn = 0;          // cycles until the next try
 
 static fan::CurveTables g_tables;
 static fan::Controller g_ctl;            // all control state; the logic is in fan_logic.h
@@ -294,7 +310,7 @@ static void EnableEfficiencyMode() {
 // Reads and parses the config into `out`. Returns false, leaving `out`
 // untouched, when the file cannot be used at all (missing, empty, too large,
 // unreadable, wrong encoding). *notFound tells "missing" apart from the rest.
-static bool LoadConfigFile(const wchar_t* path, fan::CurveTables& out, bool* notFound) {
+static bool LoadConfigFile(const wchar_t* path, fan::CurveTables& out, int& chargeLimit, bool* notFound) {
     if (notFound) *notFound = false;
 
     HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -360,8 +376,13 @@ static bool LoadConfigFile(const wchar_t* path, fan::CurveTables& out, bool* not
                     if (flags & fan::CFG_GPU_DEFAULTED) Log("config: no usable [GPU] points; using the built-in GPU curve");
                     if (flags & fan::CFG_CPU_ADJUSTED) Log("config: [CPU] curve decreases with temperature; flattened");
                     if (flags & fan::CFG_GPU_ADJUSTED) Log("config: [GPU] curve decreases with temperature; flattened");
+                    if (parsed.badChargeLimit) {
+                        Log("config: a [BATTERY] line was ignored; write it as \"limit = 80\", from %d to %d",
+                            fan::MIN_CHARGE_LIMIT, fan::MAX_CHARGE_LIMIT);
+                    }
                     Log("config: loaded %d CPU and %d GPU point(s)", parsed.cpuCount, parsed.gpuCount);
                     out = tables;
+                    chargeLimit = parsed.chargeLimit;
                     ok = true;
                 }
             }
@@ -395,7 +416,7 @@ static void LoadConfigAtStartup() {
     }
 
     bool notFound = false;
-    if (!LoadConfigFile(configPath, g_tables, &notFound)) {
+    if (!LoadConfigFile(configPath, g_tables, g_chargeLimit, &notFound)) {
         if (notFound) WriteDefaultConfig(configPath);
         Log("config: using the built-in curves");
     }
@@ -429,6 +450,10 @@ static void WmiRelease(WmiContext& ctx) {
     FreeBstr(ctx.methodSetGPUFanDuty);
     FreeBstr(ctx.methodGetCpuTemp);
     FreeBstr(ctx.methodGetGpuTemp);
+    FreeBstr(ctx.methodSetChargePolicy);
+    FreeBstr(ctx.methodSetChargeStop);
+    FreeBstr(ctx.methodGetChargePolicy);
+    FreeBstr(ctx.methodGetChargeStop);
     FreeBstr(ctx.bstrGetClass);
     FreeBstr(ctx.bstrSetClass);
 
@@ -516,6 +541,10 @@ static bool WmiBuild(WmiContext& ctx) {
     // The EC also offers getGpuTemp2. On the machine this was tuned on it
     // always reads 0, so only the first GPU sensor is used: one EC read fewer.
     ctx.methodGetGpuTemp = SysAllocString(L"getGpuTemp1");
+    ctx.methodSetChargePolicy = SysAllocString(L"SetChargePolicy");
+    ctx.methodSetChargeStop = SysAllocString(L"SetChargeStop");
+    ctx.methodGetChargePolicy = SysAllocString(L"GetChargePolicy");
+    ctx.methodGetChargeStop = SysAllocString(L"GetChargeStop");
 
     IWbemClassObject* pSetClass = nullptr;
     hr = ctx.pSvc->GetObject(ctx.bstrSetClass, 0, nullptr, &pSetClass, nullptr);
@@ -672,6 +701,61 @@ static void HandBackFans() {
 }
 
 // ---------------------------------------------------------------------------
+// Battery charge limit
+// ---------------------------------------------------------------------------
+
+// Asks for the configured limit to be sent on the next control cycle. Does
+// nothing if the config has no limit: the battery settings are then never touched.
+static void RequestChargeLimit() {
+    if (g_chargeLimit <= 0) return;
+    g_chargeAttemptsLeft = CHARGE_LIMIT_ATTEMPTS;
+    g_chargeRetryIn = 0;
+}
+
+// Sends the limit if it is due and reads it back. The policy goes first: the
+// stop level only counts while the policy is "custom". A failure is retried
+// after 1, 2, 4 ... cycles and then given up; it never affects the fans and
+// does not count towards a WMI reconnect.
+static void ApplyChargeLimitIfDue() {
+    if (g_chargeAttemptsLeft <= 0) return;
+    if (g_chargeRetryIn > 0) { g_chargeRetryIn--; return; }
+
+    const int policy = fan::ChargePolicyFor(g_chargeLimit);
+    bool sent = WmiSet(g_wmi.methodSetChargePolicy, g_wmi.pModeInst, policy);
+    if (sent && policy == fan::CHARGE_POLICY_CUSTOM) {
+        sent = WmiSet(g_wmi.methodSetChargeStop, g_wmi.pModeInst, g_chargeLimit);
+    }
+
+    int readPolicy = -1, readStop = -1;
+    bool policyOk = false, stopOk = false;
+    if (sent) {
+        policyOk = WmiGet(g_wmi.methodGetChargePolicy, &readPolicy, &policyOk) && policyOk;
+        stopOk = WmiGet(g_wmi.methodGetChargeStop, &readStop, &stopOk) && stopOk;
+        const bool stopNeeded = (policy == fan::CHARGE_POLICY_CUSTOM);
+        if (policyOk && (stopOk || !stopNeeded) && fan::ChargeLimitMatches(g_chargeLimit, readPolicy, readStop)) {
+            g_chargeAttemptsLeft = 0;
+            if (stopNeeded) Log("battery: charge limit set to %d %%", g_chargeLimit);
+            else Log("battery: standard charging (no limit)");
+            return;
+        }
+    }
+
+    g_chargeAttemptsLeft--;
+    g_chargeRetryIn = (1 << (CHARGE_LIMIT_ATTEMPTS - 1 - g_chargeAttemptsLeft)) - 1;
+    if (g_chargeAttemptsLeft == CHARGE_LIMIT_ATTEMPTS - 1 || g_chargeAttemptsLeft == 0) {
+        const char* const next = g_chargeAttemptsLeft > 0 ? "retrying" : "giving up until the next start or resume";
+        if (!sent) {
+            Log("battery: setting the charge limit to %d %% failed (hr=0x%08lX); %s",
+                g_chargeLimit, static_cast<unsigned long>(g_lastHr), next);
+        }
+        else {
+            Log("battery: charge limit %d %% not confirmed (read back policy %d, stop %d; -1 = unreadable); %s",
+                g_chargeLimit, policyOk ? readPolicy : -1, stopOk ? readStop : -1, next);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Control cycle
 // ---------------------------------------------------------------------------
 
@@ -725,6 +809,7 @@ static void ControlCycle() {
         g_reapplyRequested = false;
         TakeFanControl("resume");
         fan::RequestRefresh(g_ctl);
+        RequestChargeLimit();
     }
     else if (g_fixedModePending && --g_modeRetryIn <= 0) {
         if (TakeFanControl("retry")) fan::RequestRefresh(g_ctl);
@@ -782,6 +867,8 @@ static void ControlCycle() {
             g_nextReconnectAt = g_wmiFailStreak + g_reconnectInterval;
         }
     }
+
+    ApplyChargeLimitIfDue(); // after the fans, which always come first
 
     g_status.cpuTemp = g_ctl.cpuTemp;
     g_status.cpuPercent = g_ctl.cpuFan.appliedPercent;
@@ -1036,6 +1123,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         // once). The first cycle starts both fans at the low end of their
         // curves; later cycles ramp them to where the temperatures say.
         TakeFanControl("start-up");
+        RequestChargeLimit();
         ControlCycle();
 
         LARGE_INTEGER dueTime = {};

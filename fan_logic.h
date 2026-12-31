@@ -28,6 +28,10 @@ constexpr int FULL_SPEED_TEMP = 99;          // at/above this, 100 % regardless 
 constexpr int HYSTERESIS_C = 3;              // temperature must fall this far before fans slow
 constexpr int SENSOR_GRACE_CYCLES = 5;       // failed reads tolerated before the fail-safe
 
+// Battery charge limit accepted in the config, in percent.
+constexpr int MIN_CHARGE_LIMIT = 60;
+constexpr int MAX_CHARGE_LIMIT = 100;        // 100 = no limit (standard charging)
+
 struct CurvePoint {
     int temp;
     int speed;
@@ -138,6 +142,8 @@ inline void BuildDefaultTables(CurveTables& tables) {
 //   # comment (also ';'), allowed on its own line or after a value
 //   [CPU]            section header, case-insensitive, spaces allowed inside
 //   40:30            <temperature C>:<fan %>, spaces/tabs allowed around ':'
+//   [BATTERY]        optional section
+//   limit = 60       battery charge limit in % ('=' or ':', optional '%' at the end)
 //
 // A line that is not understood is rejected as a whole (never half-applied).
 
@@ -146,6 +152,8 @@ struct ParseResult {
     int cpuCount = 0;
     CurvePoint gpu[MAX_CURVE_POINTS];
     int gpuCount = 0;
+    int chargeLimit = 0;       // battery charge limit in %, 0 = not configured
+    bool badChargeLimit = false; // a line in [BATTERY] was rejected
     int badLines = 0;          // lines that were rejected
     int firstBadLine = 0;      // 1-based line number of the first rejected line
     bool wrongEncoding = false; // UTF-16 / binary data: nothing was parsed
@@ -173,10 +181,41 @@ inline void SkipBlanks(const char*& p, const char* end) {
     while (p < end && IsBlank(*p)) p++;
 }
 
+// Compares [start, end) with an upper-case word, ignoring case.
+inline bool EqualsWord(const char* start, const char* end, const char* upperWord) {
+    while (start < end && *upperWord && Upper(*start) == *upperWord) {
+        start++;
+        upperWord++;
+    }
+    return start == end && *upperWord == '\0';
+}
+
 // True if only blanks or a comment remain on the line.
 inline bool RestIsEmpty(const char* p, const char* end) {
     SkipBlanks(p, end);
     return p == end || *p == '#' || *p == ';';
+}
+
+// Parses "limit = 60" (also ':' and a trailing '%').
+inline bool ParseChargeLimit(const char* p, const char* end, int& limit) {
+    const char* nameStart = p;
+    while (p < end && !IsBlank(*p) && *p != '=' && *p != ':') p++;
+    if (!EqualsWord(nameStart, p, "LIMIT")) return false;
+
+    SkipBlanks(p, end);
+    if (p == end || (*p != '=' && *p != ':')) return false;
+    p++;
+    SkipBlanks(p, end);
+
+    int value = 0;
+    if (!ParseNumber(p, end, value)) return false;
+    SkipBlanks(p, end);
+    if (p < end && *p == '%') p++;
+    if (!RestIsEmpty(p, end)) return false;
+    if (value < MIN_CHARGE_LIMIT || value > MAX_CHARGE_LIMIT) return false;
+
+    limit = value;
+    return true;
 }
 
 } // namespace detail
@@ -206,7 +245,7 @@ inline void ParseConfig(const char* data, int length, ParseResult& out) {
     // Skip a UTF-8 byte-order mark.
     if (length >= 3 && u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) p += 3;
 
-    int section = 0; // 0 = none/unknown, 1 = CPU, 2 = GPU
+    int section = 0; // 0 = none/unknown, 1 = CPU, 2 = GPU, 3 = BATTERY
     int lineNo = 0;
 
     while (p < fileEnd) {
@@ -232,16 +271,18 @@ inline void ParseConfig(const char* data, int length, ParseResult& out) {
             detail::SkipBlanks(p, end);
 
             section = 0;
-            if (p < end && *p == ']' && detail::RestIsEmpty(p + 1, end) && (nameEnd - nameStart) == 3) {
-                const char a = detail::Upper(nameStart[0]);
-                const char b = detail::Upper(nameStart[1]);
-                const char c = detail::Upper(nameStart[2]);
-                if (b == 'P' && c == 'U') {
-                    if (a == 'C') section = 1;
-                    else if (a == 'G') section = 2;
-                }
+            if (p < end && *p == ']' && detail::RestIsEmpty(p + 1, end)) {
+                if (detail::EqualsWord(nameStart, nameEnd, "CPU")) section = 1;
+                else if (detail::EqualsWord(nameStart, nameEnd, "GPU")) section = 2;
+                else if (detail::EqualsWord(nameStart, nameEnd, "BATTERY")) section = 3;
             }
             if (section == 0) bad = true;
+        }
+        else if (section == 3) {
+            if (!detail::ParseChargeLimit(p, end, out.chargeLimit)) {
+                bad = true;
+                out.badChargeLimit = true;
+            }
         }
         else {
             int temp = 0, speed = 0;
@@ -319,6 +360,26 @@ inline unsigned BuildTablesFromConfig(const char* data, int length, CurveTables&
     }
 
     return flags;
+}
+
+// ---------------------------------------------------------------------------
+// Battery charge limit
+// ---------------------------------------------------------------------------
+
+constexpr int CHARGE_POLICY_STANDARD = 0;    // charge to 100 %
+constexpr int CHARGE_POLICY_CUSTOM = 4;      // stop at the configured level
+
+inline int ChargePolicyFor(int limit) {
+    return limit < MAX_CHARGE_LIMIT ? CHARGE_POLICY_CUSTOM : CHARGE_POLICY_STANDARD;
+}
+
+// Do the values read back from the embedded controller match the limit? Only
+// the "custom" bit of the policy counts, and the stop level only matters while
+// that bit is set.
+inline bool ChargeLimitMatches(int limit, int policy, int stop) {
+    const bool custom = (policy & CHARGE_POLICY_CUSTOM) != 0;
+    if (ChargePolicyFor(limit) == CHARGE_POLICY_STANDARD) return !custom;
+    return custom && stop == limit;
 }
 
 // ---------------------------------------------------------------------------

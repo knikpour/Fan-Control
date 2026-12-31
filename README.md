@@ -75,6 +75,28 @@ Rules that apply whatever the file says:
 - A section with no usable points falls back to the built-in curve shown above.
 - A file that cannot be used at all (empty, unreadable, UTF-16) gives the built-in curves.
 
+## Battery charge limit
+
+To stop charging at a chosen level, add this to the same file and run
+`Fan-Control.exe /restart`:
+
+```
+[BATTERY]
+limit = 60
+```
+
+- Allowed values are 60 to 100. 100 means no limit (standard charging). Any other value is
+  ignored and reported in the log.
+- Without a `limit` line the program does not touch the battery settings. Removing the line
+  does not lift a limit that is already set; use `limit = 100` for that.
+- The limit is set at start-up and again after sleep, then read back to check it. The result
+  is in the log and in `/status`. If it cannot be confirmed it is retried for about a minute;
+  the fans are not affected.
+- The limit is not removed when the program exits, but the laptop is reported to forget it
+  when it is powered off. While the laptop is off and plugged in it may therefore charge past
+  the limit.
+- A battery that is already above the limit stops charging; it is not discharged to the limit.
+
 ## Behaviour
 
 - **Averaging.** The curve is looked up with the average of the last 3 readings of that
@@ -132,7 +154,7 @@ Run from an elevated prompt (or accept the UAC prompt):
 |---|---|
 | `Fan-Control.exe` | Start the controller (the scheduled task does this at logon). |
 | `Fan-Control.exe /status` | Show current temperatures, fan percentages and recent events. |
-| `Fan-Control.exe /restart` | Stop the running controller and start again, re-reading the fan curves. |
+| `Fan-Control.exe /restart` | Stop the running controller and start again, re-reading the config file. |
 | `Fan-Control.exe /stop` | Stop the running controller and return the fans to BIOS control. Returns 0 on success, 1 if it is still running, 2 if it stopped but could not hand the fans back. |
 
 ## Troubleshooting

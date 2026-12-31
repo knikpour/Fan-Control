@@ -10,6 +10,10 @@
 #   - fan speed never decreases as temperature rises
 #   - at 99 C and above the fans run at 100 %
 #   - a missing or unreadable section falls back to the built-in curve
+#
+# Battery charge limit (optional): remove the '#' in front of "limit" at the
+# end of this file. Allowed values are 60 to 100; 100 means no limit. Without
+# that line Fan-Control does not touch the battery settings.
 
 [CPU]
 40:30
@@ -24,3 +28,6 @@
 60:70
 75:90
 85:100
+
+[BATTERY]
+#limit = 60
