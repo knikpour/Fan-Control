@@ -383,6 +383,40 @@ inline bool ChargeLimitMatches(int limit, int policy, int stop) {
     return custom && stop == limit;
 }
 
+// When to send the limit: at once when requested, then after 1, 2, 4 ... cycles
+// for as long as it fails, and not at all once it worked or the tries ran out.
+constexpr int CHARGE_LIMIT_ATTEMPTS = 6;     // about a minute in total
+
+struct ChargeSchedule {
+    int attemptsLeft = 0;     // 0 = nothing to do
+    int waitCycles = 0;       // cycles to skip before the next try
+};
+
+inline void RequestCharge(ChargeSchedule& s, int limit) {
+    if (limit == NO_CHARGE_LIMIT) return;
+    s.attemptsLeft = CHARGE_LIMIT_ATTEMPTS;
+    s.waitCycles = 0;
+}
+
+// Called once per cycle: true if the limit should be sent now.
+inline bool ChargeAttemptDue(ChargeSchedule& s) {
+    if (s.attemptsLeft <= 0) return false;
+    if (s.waitCycles > 0) {
+        s.waitCycles--;
+        return false;
+    }
+    return true;
+}
+
+inline void ChargeAttemptDone(ChargeSchedule& s, bool succeeded) {
+    if (succeeded) {
+        s.attemptsLeft = 0;
+        return;
+    }
+    s.attemptsLeft--;
+    s.waitCycles = (1 << (CHARGE_LIMIT_ATTEMPTS - 1 - s.attemptsLeft)) - 1;
+}
+
 // ---------------------------------------------------------------------------
 // Sensor handling
 // ---------------------------------------------------------------------------

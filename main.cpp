@@ -30,7 +30,6 @@ static constexpr int EVENT_CHARS = 160;
 static constexpr int WMI_RECONNECT_AFTER_CYCLES = 15;  // first reconnect after 30 s of failing WMI calls
 static constexpr int WMI_RECONNECT_MAX_CYCLES = 150;   // the wait doubles after each attempt, up to 5 minutes
 static constexpr int MODE_RETRY_MAX_CYCLES = 150;      // same for retrying the switch to fixed mode
-static constexpr int CHARGE_LIMIT_ATTEMPTS = 6;        // tries to set the battery charge limit (over about a minute)
 
 // Process exit codes (also what "/stop" returns for the instance it stopped).
 static constexpr int EXIT_OK = 0;
@@ -122,8 +121,7 @@ static int g_modeRetryInterval = 1;      // doubles after each failed retry
 static bool g_reapplyRequested = false;  // set on resume: re-enter fixed mode and rewrite speeds
 
 static int g_chargeLimit = fan::NO_CHARGE_LIMIT; // battery charge limit from the config (0 is a valid limit)
-static int g_chargeAttemptsLeft = 0;     // > 0: the limit still has to be set
-static int g_chargeRetryIn = 0;          // cycles until the next try
+static fan::ChargeSchedule g_charge;     // when to send it
 
 static fan::CurveTables g_tables;
 static fan::Controller g_ctl;            // all control state; the logic is in fan_logic.h
@@ -707,18 +705,14 @@ static void HandBackFans() {
 // Asks for the configured limit to be sent on the next control cycle. Does
 // nothing if the config has no limit: the battery settings are then never touched.
 static void RequestChargeLimit() {
-    if (g_chargeLimit == fan::NO_CHARGE_LIMIT) return;
-    g_chargeAttemptsLeft = CHARGE_LIMIT_ATTEMPTS;
-    g_chargeRetryIn = 0;
+    fan::RequestCharge(g_charge, g_chargeLimit);
 }
 
 // Sends the limit if it is due and reads it back. The policy goes first: the
-// stop level only counts while the policy is "custom". A failure is retried
-// after 1, 2, 4 ... cycles and then given up; it never affects the fans and
-// does not count towards a WMI reconnect.
+// stop level only counts while the policy is "custom". A failure is retried a
+// few times (see ChargeSchedule); it does not count towards a WMI reconnect.
 static void ApplyChargeLimitIfDue() {
-    if (g_chargeAttemptsLeft <= 0) return;
-    if (g_chargeRetryIn > 0) { g_chargeRetryIn--; return; }
+    if (!fan::ChargeAttemptDue(g_charge)) return;
 
     const int policy = fan::ChargePolicyFor(g_chargeLimit);
     bool sent = WmiSet(g_wmi.methodSetChargePolicy, g_wmi.pModeInst, policy);
@@ -733,17 +727,16 @@ static void ApplyChargeLimitIfDue() {
         stopOk = WmiGet(g_wmi.methodGetChargeStop, &readStop, &stopOk) && stopOk;
         const bool stopNeeded = (policy == fan::CHARGE_POLICY_CUSTOM);
         if (policyOk && (stopOk || !stopNeeded) && fan::ChargeLimitMatches(g_chargeLimit, readPolicy, readStop)) {
-            g_chargeAttemptsLeft = 0;
-            if (stopNeeded) Log("battery: charge limit set to %d %%", g_chargeLimit);
+            fan::ChargeAttemptDone(g_charge, true);
+            if (stopNeeded) Log("battery: laptop accepted a charge limit of %d %%", g_chargeLimit);
             else Log("battery: standard charging (no limit)");
             return;
         }
     }
 
-    g_chargeAttemptsLeft--;
-    g_chargeRetryIn = (1 << (CHARGE_LIMIT_ATTEMPTS - 1 - g_chargeAttemptsLeft)) - 1;
-    if (g_chargeAttemptsLeft == CHARGE_LIMIT_ATTEMPTS - 1 || g_chargeAttemptsLeft == 0) {
-        const char* const next = g_chargeAttemptsLeft > 0 ? "retrying" : "giving up until the next start or resume";
+    fan::ChargeAttemptDone(g_charge, false);
+    if (g_charge.attemptsLeft == fan::CHARGE_LIMIT_ATTEMPTS - 1 || g_charge.attemptsLeft == 0) {
+        const char* const next = g_charge.attemptsLeft > 0 ? "retrying" : "giving up for now";
         if (!sent) {
             Log("battery: setting the charge limit to %d %% failed (hr=0x%08lX); %s",
                 g_chargeLimit, static_cast<unsigned long>(g_lastHr), next);
@@ -795,6 +788,7 @@ static void TryWmiReconnect() {
         Log("wmi: reconnected");
         TakeFanControl("reconnect");
         fan::RequestRefresh(g_ctl);
+        RequestChargeLimit();
     }
     else {
         Log("wmi: reconnect failed (hr=0x%08lX); keeping the existing connection and retrying later",

@@ -245,6 +245,45 @@ static void TestChargeLimitReadBack() {
     CHECK(!fan::ChargeLimitMatches(60, 4, 100)); // the value did not stick
     CHECK(fan::ChargeLimitMatches(100, 0, 60));  // standard charging: the stop level is irrelevant
     CHECK(!fan::ChargeLimitMatches(100, 4, 60));
+    CHECK(fan::ChargeLimitMatches(60, 5, 60));   // other policy bits do not matter
+    CHECK(fan::ChargeLimitMatches(100, 1, 60));
+    CHECK(fan::ChargeLimitMatches(0, 4, 0));
+}
+
+static void TestChargeSchedule() {
+    // Not configured: never due, even when asked.
+    fan::ChargeSchedule s;
+    CHECK(!fan::ChargeAttemptDue(s));
+    fan::RequestCharge(s, fan::NO_CHARGE_LIMIT);
+    CHECK(!fan::ChargeAttemptDue(s));
+
+    // Success: sent once, then never again. 0 % is a limit like any other.
+    fan::RequestCharge(s, 0);
+    CHECK(fan::ChargeAttemptDue(s));
+    fan::ChargeAttemptDone(s, true);
+    for (int i = 0; i < 200; i++) CHECK(!fan::ChargeAttemptDue(s));
+
+    // Failure: tried on these cycles only, then given up. Twice, because a
+    // new request (resume, reconnect) must start the whole schedule again.
+    const int expected[] = { 0, 1, 3, 7, 15, 31 };
+    for (int round = 0; round < 2; round++) {
+        fan::RequestCharge(s, 60);
+        int tries = 0;
+        for (int cycle = 0; cycle < 200; cycle++) {
+            if (!fan::ChargeAttemptDue(s)) continue;
+            CHECK(tries < 6 && expected[tries] == cycle);
+            tries++;
+            fan::ChargeAttemptDone(s, false);
+        }
+        CHECK_EQ(tries, 6);
+    }
+
+    // A request in the middle of a wait is acted on at once.
+    fan::RequestCharge(s, 60);
+    for (int i = 0; i < 4; i++) if (fan::ChargeAttemptDue(s)) fan::ChargeAttemptDone(s, false);
+    CHECK(!fan::ChargeAttemptDue(s));
+    fan::RequestCharge(s, 60);
+    CHECK(fan::ChargeAttemptDue(s));
 }
 
 static void TestSafetyRules() {
@@ -1093,6 +1132,7 @@ int main() {
     TestMalformedLinesRejected();
     TestChargeLimitConfig();
     TestChargeLimitReadBack();
+    TestChargeSchedule();
     TestSafetyRules();
     TestPercentToSpeed();
     TestSensorTracking();

@@ -92,12 +92,16 @@ limit = 60
   battery.
 - Without a `limit` line the program does not touch the battery settings. Removing the line
   does not lift a limit that is already set; use `limit = 100` for that.
-- The limit is set at start-up and again after sleep, then read back to check it. The result
-  is in the log and in `/status`. If it cannot be confirmed it is retried for about a minute;
-  the fans are not affected.
+- The limit is set at start-up, after sleep and after a WMI reconnect, then read back. If it
+  cannot be confirmed it is retried for about a minute. The log file shows only the first
+  attempt at start-up; later results are among the recent events in `/status`.
+- "Accepted" in the log means the laptop stored the value and returned it. Whether charging
+  really stops there can only be seen by watching the battery.
 - The limit is not removed when the program exits, but the laptop is reported to forget it
   when it is powered off. While the laptop is off and plugged in it may therefore charge past
   the limit.
+- Before uninstalling, set `limit = 100` and run `/restart` if you want to be sure that no
+  limit is left behind.
 - A battery that is already above the limit stops charging; it is not discharged to the limit.
 
 ## Behaviour
