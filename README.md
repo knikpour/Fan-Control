@@ -82,26 +82,44 @@ To stop charging at a chosen level, add this to the same file and run
 
 ```
 [BATTERY]
-limit = 60
+enabled = yes
+limit = 20
+shutdown_limit = 80
 ```
 
-- Allowed values are 0 to 100. 100 means no limit (standard charging). Any other value is
-  ignored and reported in the log.
-- Low values are sent as written, but the laptop may not honour them: the Linux driver for
-  these laptops only allows 60 and above. A low limit also leaves little charge for use on
-  battery.
-- Without a `limit` line the program does not touch the battery settings. Removing the line
-  does not lift a limit that is already set; use `limit = 100` for that.
-- The limit is set at start-up, after sleep and after a WMI reconnect, then read back. If it
-  cannot be confirmed it is retried for about a minute. The log file shows only the first
-  attempt at start-up; later results are among the recent events in `/status`.
+| Setting | Meaning |
+|---|---|
+| `limit` | Stop charging at this level while the laptop is on. |
+| `shutdown_limit` | Stop charging at this level while it is shut down, asleep or hibernating. Optional; without it `limit` applies there too. |
+| `enabled` | `no` switches both limits off, so the battery charges normally. The numbers stay in the file for later. Optional; `yes` if left out. |
+
+With the values above the battery charges to 20 % at most while you use the laptop, and to
+80 % while it is off or asleep.
+
+- Limits are 0 to 100. 100 means no limit (standard charging). Any other value is ignored
+  and reported in the log. `enabled` also takes `on`/`off`, `true`/`false` and `1`/`0`.
+- Low values are sent as written, but not every laptop may honour them: the Linux driver for
+  these laptops only allows 60 and above. On an AORUS 15P XD a limit of 10 did stop charging.
+  A low limit also leaves little charge for use on battery.
+- The laptop remembers the last limit, also while it is off (seen on an AORUS 15P XD).
+  Removing the lines does not lift a limit that is already set; use `enabled = no` for that.
+- Without a `limit`, `shutdown_limit` or `enabled = no` line the program does not touch the
+  battery settings.
+- `limit` is set at start-up, after sleep and after a WMI reconnect, then read back. If it
+  cannot be confirmed it is retried for about a minute.
+- `shutdown_limit` is set when Windows announces sleep, hibernation, shutdown, restart or
+  sign-out. It then stays in force until the program runs again, so also at the sign-in
+  screen. It is not set if the laptop loses power or is forced off, if the program is not
+  running, or after `/stop`.
+- With `shutdown_limit` but no `limit`, nothing lowers the limit again when the laptop is
+  back on.
+- The log shows the limit that the laptop held before start-up, and the first attempt to set
+  `limit`. After a shutdown the first of these should be `shutdown_limit`. Later results are
+  among the recent events in `/status`.
 - "Accepted" in the log means the laptop stored the value and returned it. Whether charging
   really stops there can only be seen by watching the battery.
-- The limit is not removed when the program exits, but the laptop is reported to forget it
-  when it is powered off. While the laptop is off and plugged in it may therefore charge past
-  the limit.
-- Before uninstalling, set `limit = 100` and run `/restart` if you want to be sure that no
-  limit is left behind.
+- The limit is not removed when the program exits. Before uninstalling, set `enabled = no`
+  and run `/restart` if you want to be sure that no limit is left behind.
 - A battery that is already above the limit stops charging; it is not discharged to the limit.
 
 ## Behaviour

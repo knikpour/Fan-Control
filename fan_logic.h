@@ -145,6 +145,8 @@ inline void BuildDefaultTables(CurveTables& tables) {
 //   40:30            <temperature C>:<fan %>, spaces/tabs allowed around ':'
 //   [BATTERY]        optional section
 //   limit = 60       battery charge limit in % ('=' or ':', optional '%' at the end)
+//   shutdown_limit = 80   limit while the laptop is off, asleep or hibernating
+//   enabled = no     switches both limits off (yes/no, on/off, true/false, 1/0)
 //
 // A line that is not understood is rejected as a whole (never half-applied).
 
@@ -154,6 +156,8 @@ struct ParseResult {
     CurvePoint gpu[MAX_CURVE_POINTS];
     int gpuCount = 0;
     int chargeLimit = NO_CHARGE_LIMIT; // battery charge limit in %
+    int shutdownChargeLimit = NO_CHARGE_LIMIT; // the same while shut down, asleep or hibernating
+    bool chargeLimitEnabled = true; // false = charge normally, whatever the two limits say
     bool badChargeLimit = false; // a line in [BATTERY] was rejected
     int badLines = 0;          // lines that were rejected
     int firstBadLine = 0;      // 1-based line number of the first rejected line
@@ -197,16 +201,43 @@ inline bool RestIsEmpty(const char* p, const char* end) {
     return p == end || *p == '#' || *p == ';';
 }
 
-// Parses "limit = 60" (also ':' and a trailing '%').
-inline bool ParseChargeLimit(const char* p, const char* end, int& limit) {
+// Parses the value of "enabled": yes/no, on/off, true/false or 1/0.
+inline bool ParseSwitch(const char* p, const char* end, bool& on) {
+    const char* start = p;
+    while (p < end && !IsBlank(*p) && *p != '#' && *p != ';') p++;
+    if (!RestIsEmpty(p, end)) return false;
+
+    if (EqualsWord(start, p, "YES") || EqualsWord(start, p, "ON") ||
+        EqualsWord(start, p, "TRUE") || EqualsWord(start, p, "1")) {
+        on = true;
+        return true;
+    }
+    if (EqualsWord(start, p, "NO") || EqualsWord(start, p, "OFF") ||
+        EqualsWord(start, p, "FALSE") || EqualsWord(start, p, "0")) {
+        on = false;
+        return true;
+    }
+    return false;
+}
+
+// Parses one line of [BATTERY]: "limit = 60", "shutdown_limit = 80" (also ':'
+// and a trailing '%') or "enabled = no".
+inline bool ParseBatteryLine(const char* p, const char* end, ParseResult& out) {
     const char* nameStart = p;
     while (p < end && !IsBlank(*p) && *p != '=' && *p != ':') p++;
-    if (!EqualsWord(nameStart, p, "LIMIT")) return false;
+    const char* nameEnd = p;
 
     SkipBlanks(p, end);
     if (p == end || (*p != '=' && *p != ':')) return false;
     p++;
     SkipBlanks(p, end);
+
+    if (EqualsWord(nameStart, nameEnd, "ENABLED")) return ParseSwitch(p, end, out.chargeLimitEnabled);
+
+    int* limit = nullptr;
+    if (EqualsWord(nameStart, nameEnd, "LIMIT")) limit = &out.chargeLimit;
+    else if (EqualsWord(nameStart, nameEnd, "SHUTDOWN_LIMIT")) limit = &out.shutdownChargeLimit;
+    else return false;
 
     int value = 0;
     if (!ParseNumber(p, end, value)) return false;
@@ -215,7 +246,7 @@ inline bool ParseChargeLimit(const char* p, const char* end, int& limit) {
     if (!RestIsEmpty(p, end)) return false;
     if (value < MIN_CHARGE_LIMIT || value > MAX_CHARGE_LIMIT) return false;
 
-    limit = value;
+    *limit = value;
     return true;
 }
 
@@ -280,7 +311,7 @@ inline void ParseConfig(const char* data, int length, ParseResult& out) {
             if (section == 0) bad = true;
         }
         else if (section == 3) {
-            if (!detail::ParseChargeLimit(p, end, out.chargeLimit)) {
+            if (!detail::ParseBatteryLine(p, end, out)) {
                 bad = true;
                 out.badChargeLimit = true;
             }
@@ -374,6 +405,27 @@ inline int ChargePolicyFor(int limit) {
     return limit < MAX_CHARGE_LIMIT ? CHARGE_POLICY_CUSTOM : CHARGE_POLICY_STANDARD;
 }
 
+// The limits to use, once "enabled" has been taken into account.
+struct ChargeLimits {
+    int running = NO_CHARGE_LIMIT;  // while the laptop is on
+    int away = NO_CHARGE_LIMIT;     // while it is shut down, asleep or hibernating
+};
+
+// Switched off means "charge normally", which has to be sent: the laptop
+// remembers an earlier limit, even across a shutdown.
+inline ChargeLimits ChargeLimitsFrom(const ParseResult& parsed) {
+    ChargeLimits limits;
+    limits.running = parsed.chargeLimitEnabled ? parsed.chargeLimit : MAX_CHARGE_LIMIT;
+    limits.away = parsed.chargeLimitEnabled ? parsed.shutdownChargeLimit : NO_CHARGE_LIMIT;
+    return limits;
+}
+
+// The limit that should be in force now. Without a separate limit for "away"
+// the normal one simply stays.
+inline int ChargeLimitFor(const ChargeLimits& limits, bool away) {
+    return (away && limits.away != NO_CHARGE_LIMIT) ? limits.away : limits.running;
+}
+
 // Do the values read back from the embedded controller match the limit? Only
 // the "custom" bit of the policy counts, and the stop level only matters while
 // that bit is set.
@@ -393,7 +445,10 @@ struct ChargeSchedule {
 };
 
 inline void RequestCharge(ChargeSchedule& s, int limit) {
-    if (limit == NO_CHARGE_LIMIT) return;
+    if (limit == NO_CHARGE_LIMIT) {
+        s = ChargeSchedule{}; // also drops a request that was still being retried
+        return;
+    }
     s.attemptsLeft = CHARGE_LIMIT_ATTEMPTS;
     s.waitCycles = 0;
 }

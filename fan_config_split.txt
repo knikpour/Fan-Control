@@ -11,9 +11,13 @@
 #   - at 99 C and above the fans run at 100 %
 #   - a missing or unreadable section falls back to the built-in curve
 #
-# Battery charge limit (optional): remove the '#' in front of "limit" at the
-# end of this file. Allowed values are 0 to 100; 100 means no limit. Without
-# that line Fan-Control does not touch the battery settings.
+# Battery charge limit (optional): remove the '#' in front of the lines you
+# want at the end of this file. Without them Fan-Control does not touch the
+# battery settings. Limits are 0 to 100; 100 means no limit.
+#   enabled         "no" switches the limits off: the battery charges normally
+#   limit           stop charging here while the laptop is on
+#   shutdown_limit  stop charging here while it is shut down, asleep or
+#                   hibernating
 
 [CPU]
 40:30
@@ -30,4 +34,6 @@
 85:100
 
 [BATTERY]
+#enabled = yes
 #limit = 60
+#shutdown_limit = 80

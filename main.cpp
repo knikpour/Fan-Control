@@ -51,9 +51,13 @@ static const char DEFAULT_CONFIG_TEXT[] =
     "#   - at 99 C and above the fans run at 100 %\r\n"
     "#   - a missing or unreadable section falls back to the built-in curve\r\n"
     "#\r\n"
-    "# Battery charge limit (optional): remove the '#' in front of \"limit\" at the\r\n"
-    "# end of this file. Allowed values are 0 to 100; 100 means no limit. Without\r\n"
-    "# that line Fan-Control does not touch the battery settings.\r\n"
+    "# Battery charge limit (optional): remove the '#' in front of the lines you\r\n"
+    "# want at the end of this file. Without them Fan-Control does not touch the\r\n"
+    "# battery settings. Limits are 0 to 100; 100 means no limit.\r\n"
+    "#   enabled         \"no\" switches the limits off: the battery charges normally\r\n"
+    "#   limit           stop charging here while the laptop is on\r\n"
+    "#   shutdown_limit  stop charging here while it is shut down, asleep or\r\n"
+    "#                   hibernating\r\n"
     "\r\n"
     "[CPU]\r\n"
     "40:30\r\n"
@@ -70,7 +74,9 @@ static const char DEFAULT_CONFIG_TEXT[] =
     "85:100\r\n"
     "\r\n"
     "[BATTERY]\r\n"
-    "#limit = 60\r\n";
+    "#enabled = yes\r\n"
+    "#limit = 60\r\n"
+    "#shutdown_limit = 80\r\n";
 
 // ---------------------------------------------------------------------------
 // Global state (single-threaded: everything runs on the main thread)
@@ -120,7 +126,8 @@ static int g_modeRetryIn = 0;            // cycles until that retry
 static int g_modeRetryInterval = 1;      // doubles after each failed retry
 static bool g_reapplyRequested = false;  // set on resume: re-enter fixed mode and rewrite speeds
 
-static int g_chargeLimit = fan::NO_CHARGE_LIMIT; // battery charge limit from the config (0 is a valid limit)
+static fan::ChargeLimits g_chargeLimits; // battery charge limits from the config (0 is a valid limit)
+static bool g_chargeAway = false;        // true from "going to sleep / shutting down" until resume
 static fan::ChargeSchedule g_charge;     // when to send it
 
 static fan::CurveTables g_tables;
@@ -308,7 +315,7 @@ static void EnableEfficiencyMode() {
 // Reads and parses the config into `out`. Returns false, leaving `out`
 // untouched, when the file cannot be used at all (missing, empty, too large,
 // unreadable, wrong encoding). *notFound tells "missing" apart from the rest.
-static bool LoadConfigFile(const wchar_t* path, fan::CurveTables& out, int& chargeLimit, bool* notFound) {
+static bool LoadConfigFile(const wchar_t* path, fan::CurveTables& out, fan::ChargeLimits& chargeLimits, bool* notFound) {
     if (notFound) *notFound = false;
 
     HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -375,12 +382,13 @@ static bool LoadConfigFile(const wchar_t* path, fan::CurveTables& out, int& char
                     if (flags & fan::CFG_CPU_ADJUSTED) Log("config: [CPU] curve decreases with temperature; flattened");
                     if (flags & fan::CFG_GPU_ADJUSTED) Log("config: [GPU] curve decreases with temperature; flattened");
                     if (parsed.badChargeLimit) {
-                        Log("config: a [BATTERY] line was ignored; write it as \"limit = 80\", from %d to %d",
+                        Log("config: a [BATTERY] line was ignored; use \"limit = N\" or \"shutdown_limit = N\" "
+                            "(N from %d to %d), or \"enabled = yes\" / \"enabled = no\"",
                             fan::MIN_CHARGE_LIMIT, fan::MAX_CHARGE_LIMIT);
                     }
                     Log("config: loaded %d CPU and %d GPU point(s)", parsed.cpuCount, parsed.gpuCount);
                     out = tables;
-                    chargeLimit = parsed.chargeLimit;
+                    chargeLimits = fan::ChargeLimitsFrom(parsed);
                     ok = true;
                 }
             }
@@ -414,7 +422,7 @@ static void LoadConfigAtStartup() {
     }
 
     bool notFound = false;
-    if (!LoadConfigFile(configPath, g_tables, g_chargeLimit, &notFound)) {
+    if (!LoadConfigFile(configPath, g_tables, g_chargeLimits, &notFound)) {
         if (notFound) WriteDefaultConfig(configPath);
         Log("config: using the built-in curves");
     }
@@ -702,10 +710,26 @@ static void HandBackFans() {
 // Battery charge limit
 // ---------------------------------------------------------------------------
 
-// Asks for the configured limit to be sent on the next control cycle. Does
+// Asks for the limit that applies now to be sent on the next control cycle. Does
 // nothing if the config has no limit: the battery settings are then never touched.
 static void RequestChargeLimit() {
-    fan::RequestCharge(g_charge, g_chargeLimit);
+    fan::RequestCharge(g_charge, fan::ChargeLimitFor(g_chargeLimits, g_chargeAway));
+}
+
+// Logs the limit the laptop holds before we set ours. After a shutdown this
+// shows whether shutdown_limit arrived; nothing is logged to disk at shutdown.
+static void LogStoredChargeLimit() {
+    if (g_chargeLimits.running == fan::NO_CHARGE_LIMIT && g_chargeLimits.away == fan::NO_CHARGE_LIMIT) return;
+
+    int policy = 0, stop = 0;
+    bool policyOk = false, stopOk = false;
+    if (!WmiGet(g_wmi.methodGetChargePolicy, &policy, &policyOk) || !policyOk) return;
+    if (fan::ChargeLimitMatches(fan::MAX_CHARGE_LIMIT, policy, 0)) {
+        Log("battery: no charge limit was set before start-up");
+    }
+    else if (WmiGet(g_wmi.methodGetChargeStop, &stop, &stopOk) && stopOk) {
+        Log("battery: the charge limit before start-up was %d %%", stop);
+    }
 }
 
 // Sends the limit if it is due and reads it back. The policy goes first: the
@@ -714,10 +738,11 @@ static void RequestChargeLimit() {
 static void ApplyChargeLimitIfDue() {
     if (!fan::ChargeAttemptDue(g_charge)) return;
 
-    const int policy = fan::ChargePolicyFor(g_chargeLimit);
+    const int limit = fan::ChargeLimitFor(g_chargeLimits, g_chargeAway);
+    const int policy = fan::ChargePolicyFor(limit);
     bool sent = WmiSet(g_wmi.methodSetChargePolicy, g_wmi.pModeInst, policy);
     if (sent && policy == fan::CHARGE_POLICY_CUSTOM) {
-        sent = WmiSet(g_wmi.methodSetChargeStop, g_wmi.pModeInst, g_chargeLimit);
+        sent = WmiSet(g_wmi.methodSetChargeStop, g_wmi.pModeInst, limit);
     }
 
     int readPolicy = -1, readStop = -1;
@@ -726,9 +751,9 @@ static void ApplyChargeLimitIfDue() {
         policyOk = WmiGet(g_wmi.methodGetChargePolicy, &readPolicy, &policyOk) && policyOk;
         stopOk = WmiGet(g_wmi.methodGetChargeStop, &readStop, &stopOk) && stopOk;
         const bool stopNeeded = (policy == fan::CHARGE_POLICY_CUSTOM);
-        if (policyOk && (stopOk || !stopNeeded) && fan::ChargeLimitMatches(g_chargeLimit, readPolicy, readStop)) {
+        if (policyOk && (stopOk || !stopNeeded) && fan::ChargeLimitMatches(limit, readPolicy, readStop)) {
             fan::ChargeAttemptDone(g_charge, true);
-            if (stopNeeded) Log("battery: laptop accepted a charge limit of %d %%", g_chargeLimit);
+            if (stopNeeded) Log("battery: laptop accepted a charge limit of %d %%", limit);
             else Log("battery: standard charging (no limit)");
             return;
         }
@@ -739,12 +764,27 @@ static void ApplyChargeLimitIfDue() {
         const char* const next = g_charge.attemptsLeft > 0 ? "retrying" : "giving up for now";
         if (!sent) {
             Log("battery: setting the charge limit to %d %% failed (hr=0x%08lX); %s",
-                g_chargeLimit, static_cast<unsigned long>(g_lastHr), next);
+                limit, static_cast<unsigned long>(g_lastHr), next);
         }
         else {
             Log("battery: charge limit %d %% not confirmed (read back policy %d, stop %d; -1 = unreadable); %s",
-                g_chargeLimit, policyOk ? readPolicy : -1, stopOk ? readStop : -1, next);
+                limit, policyOk ? readPolicy : -1, stopOk ? readStop : -1, next);
         }
+    }
+}
+
+// Switches to shutdown_limit (if there is one) right now: Windows gives us only
+// a couple of seconds before it sleeps or ends the process, so there is no next
+// control cycle to rely on. The laptop keeps the value while it is off.
+static void ApplyAwayChargeLimit() {
+    if (g_chargeLimits.away == fan::NO_CHARGE_LIMIT) return;
+
+    g_chargeAway = true;
+    RequestChargeLimit();
+    for (int attempt = 0; attempt < 3 && g_charge.attemptsLeft > 0; attempt++) {
+        if (attempt > 0) Sleep(100);
+        g_charge.waitCycles = 0;
+        ApplyChargeLimitIfDue();
     }
 }
 
@@ -878,9 +918,16 @@ static void ControlCycle() {
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
     case WM_POWERBROADCAST:
-        if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+        if (wParam == PBT_APMSUSPEND) {
+            // Going to sleep or hibernating; we are frozen soon after this returns.
+            Log("going to sleep");
+            ApplyAwayChargeLimit();
+        }
+        else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
             // The EC may have dropped our settings while asleep. The main loop
-            // re-enters fixed mode and rewrites both speeds.
+            // re-enters fixed mode, rewrites both speeds and sets the normal
+            // charge limit again.
+            g_chargeAway = false;
             g_reapplyRequested = true;
         }
         return TRUE;
@@ -893,7 +940,8 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
         if (wParam) {
             // The session really is ending; we may be killed right after this returns.
             Log("session ending");
-            HandBackFans();
+            HandBackFans(); // first: the fans matter more than the battery
+            ApplyAwayChargeLimit();
             g_bRunning = false;
         }
         return 0;
@@ -1117,6 +1165,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
         // once). The first cycle starts both fans at the low end of their
         // curves; later cycles ramp them to where the temperatures say.
         TakeFanControl("start-up");
+        LogStoredChargeLimit();
         RequestChargeLimit();
         ControlCycle();
 

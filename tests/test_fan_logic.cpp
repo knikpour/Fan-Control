@@ -219,7 +219,7 @@ static void TestChargeLimitConfig() {
     CHECK_EQ(LimitOf("limit = 60\nlimit = 80\n"), 80); // the last one counts
 
     const char* const bad[] = { "limit = 101", "limit = -1", "limit = -60", "limit = 60.5", "limit = 60 70",
-        "limit =", "limit", "limit 60", "= 60", "limits = 60", "60", "60:80", "limit = 99999", "limit = 60%%" };
+        "limit = off", "limit =", "limit", "limit 60", "= 60", "limits = 60", "60", "60:80", "limit = 99999", "limit = 60%%" };
     for (const char* text : bad) {
         const Loaded l = Load(std::string(SAMPLE) + "[BATTERY]\n" + text);
         CHECK_EQ(l.parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
@@ -232,6 +232,77 @@ static void TestChargeLimitConfig() {
     CHECK_EQ(Load("limit = 60\n" + std::string(SAMPLE)).parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
     CHECK_EQ(Load(std::string(SAMPLE) + "limit = 60\n").parsed.chargeLimit, fan::NO_CHARGE_LIMIT);
     CHECK_EQ(Load("[BATTERY]\nlimit = 60\n" + std::string(SAMPLE)).parsed.cpuCount, 5);
+}
+
+static fan::ParseResult Battery(const std::string& lines) {
+    return Load(std::string(SAMPLE) + "[BATTERY]\r\n" + lines).parsed;
+}
+
+static void TestShutdownLimitConfig() {
+    // The two limits are independent of each other and of their order.
+    for (const char* text : { "limit = 20\r\nshutdown_limit = 80\r\n", "Shutdown_Limit: 80 % # away\nlimit = 20" }) {
+        const fan::ParseResult p = Battery(text);
+        CHECK_EQ(p.chargeLimit, 20);
+        CHECK_EQ(p.shutdownChargeLimit, 80);
+        CHECK(p.chargeLimitEnabled);
+        CHECK_EQ(p.badLines, 0);
+    }
+    CHECK_EQ(Battery("limit = 20").shutdownChargeLimit, fan::NO_CHARGE_LIMIT);
+    CHECK_EQ(Battery("shutdown_limit = 0").shutdownChargeLimit, 0);
+    CHECK_EQ(Battery("shutdown_limit = 80").chargeLimit, fan::NO_CHARGE_LIMIT);
+
+    for (const char* text : { "shutdown_limit = 101", "shutdown_limit", "shutdown limit = 80", "shutdown_limit = no" }) {
+        const fan::ParseResult p = Battery(text);
+        CHECK_EQ(p.shutdownChargeLimit, fan::NO_CHARGE_LIMIT);
+        CHECK(p.badChargeLimit);
+        CHECK_EQ(p.badLines, 1);
+    }
+}
+
+static void TestChargeLimitSwitch() {
+    for (const char* text : { "enabled = no", "ENABLED=Off", "enabled : false ; comment", "enabled = 0#x" }) {
+        const fan::ParseResult p = Battery(text);
+        CHECK(!p.chargeLimitEnabled);
+        CHECK_EQ(p.badLines, 0);
+    }
+    for (const char* text : { "enabled = yes", "enabled=ON", "enabled = True", "enabled = 1" }) {
+        const fan::ParseResult p = Battery(std::string("enabled = no\n") + text);
+        CHECK(p.chargeLimitEnabled);
+        CHECK_EQ(p.badLines, 0);
+    }
+    // Not understood: reported, and the limits stay as they were.
+    for (const char* text : { "enabled", "enabled =", "enabled = maybe", "enabled = no yes", "enabled = 2", "enabled = nope" }) {
+        const fan::ParseResult p = Battery(text);
+        CHECK(p.chargeLimitEnabled);
+        CHECK(p.badChargeLimit);
+        CHECK_EQ(p.badLines, 1);
+    }
+}
+
+static void TestChargeLimitWhileAway() {
+    // Both limits: one while on, the other while shut down or asleep.
+    fan::ChargeLimits l = fan::ChargeLimitsFrom(Battery("limit = 20\nshutdown_limit = 80"));
+    CHECK_EQ(fan::ChargeLimitFor(l, false), 20);
+    CHECK_EQ(fan::ChargeLimitFor(l, true), 80);
+
+    // 0 is a limit here too, not "none".
+    l = fan::ChargeLimitsFrom(Battery("limit = 20\nshutdown_limit = 0"));
+    CHECK_EQ(fan::ChargeLimitFor(l, true), 0);
+
+    // No shutdown_limit: nothing changes when the laptop goes away.
+    l = fan::ChargeLimitsFrom(Battery("limit = 20"));
+    CHECK_EQ(fan::ChargeLimitFor(l, true), 20);
+
+    // Switched off: normal charging is sent, and shutdown_limit is not used.
+    l = fan::ChargeLimitsFrom(Battery("enabled = no\nlimit = 20\nshutdown_limit = 80"));
+    CHECK_EQ(fan::ChargeLimitFor(l, false), 100);
+    CHECK_EQ(fan::ChargeLimitFor(l, true), 100);
+    CHECK_EQ(l.away, fan::NO_CHARGE_LIMIT);
+
+    // Nothing configured: the battery is left alone.
+    l = fan::ChargeLimitsFrom(Load(SAMPLE).parsed);
+    CHECK_EQ(fan::ChargeLimitFor(l, false), fan::NO_CHARGE_LIMIT);
+    CHECK_EQ(fan::ChargeLimitFor(l, true), fan::NO_CHARGE_LIMIT);
 }
 
 static void TestChargeLimitReadBack() {
@@ -256,6 +327,11 @@ static void TestChargeSchedule() {
     CHECK(!fan::ChargeAttemptDue(s));
     fan::RequestCharge(s, fan::NO_CHARGE_LIMIT);
     CHECK(!fan::ChargeAttemptDue(s));
+
+    // ... and such a request also ends an earlier one that was still pending.
+    fan::RequestCharge(s, 80);
+    fan::RequestCharge(s, fan::NO_CHARGE_LIMIT);
+    for (int i = 0; i < 200; i++) CHECK(!fan::ChargeAttemptDue(s));
 
     // Success: sent once, then never again. 0 % is a limit like any other.
     fan::RequestCharge(s, 0);
@@ -1131,6 +1207,9 @@ int main() {
     TestTolerantFormatting();
     TestMalformedLinesRejected();
     TestChargeLimitConfig();
+    TestShutdownLimitConfig();
+    TestChargeLimitSwitch();
+    TestChargeLimitWhileAway();
     TestChargeLimitReadBack();
     TestChargeSchedule();
     TestSafetyRules();
