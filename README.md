@@ -97,7 +97,8 @@ With the values above the battery charges to 20 % at most while you use the lapt
 80 % while it is off or asleep.
 
 - Limits are 0 to 100. 100 means no limit (standard charging). Any other value is ignored
-  and reported in the log. `enabled` also takes `on`/`off`, `true`/`false` and `1`/`0`.
+  and reported in the log. `enabled` also takes `on`/`off`, `true`/`false` and `1`/`0`; with
+  any other value the limits stay on, and the log says so.
 - Low values are sent as written, but not every laptop may honour them: the Linux driver for
   these laptops only allows 60 and above. On an AORUS 15P XD a limit of 10 did stop charging.
   A low limit also leaves little charge for use on battery.
@@ -111,11 +112,14 @@ With the values above the battery charges to 20 % at most while you use the lapt
   sign-out. It then stays in force until the program runs again, so also at the sign-in
   screen. It is not set if the laptop loses power or is forced off, if the program is not
   running, or after `/stop`.
+- The program asks Windows to close it last at shutdown, so cancelling a shutdown because of
+  another open program should leave it running. If `/status` says it is not running after a
+  cancelled shutdown, start it again: until then `shutdown_limit` stays in force.
 - With `shutdown_limit` but no `limit`, nothing lowers the limit again when the laptop is
   back on.
 - The log shows the limit that the laptop held before start-up, and the first attempt to set
-  `limit`. After a shutdown the first of these should be `shutdown_limit`. Later results are
-  among the recent events in `/status`.
+  `limit`. After a shutdown the first of these should be `shutdown_limit` ("no charge limit"
+  if that is 100). Later results are among the recent events in `/status`.
 - "Accepted" in the log means the laptop stored the value and returned it. Whether charging
   really stops there can only be seen by watching the battery.
 - The limit is not removed when the program exits. Before uninstalling, set `enabled = no`

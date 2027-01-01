@@ -113,6 +113,16 @@ if defined KEEP_STATE (
     echo         saved DLL     "%BACKUP_DIR%"
     echo.
 )
+set "LIMIT_LEFT="
+findstr /r /i /c:"^ *limit" /c:"^ *shutdown_limit" "%INSTALL_DIR%\fan_config_split.txt" >nul 2>&1 && set "LIMIT_LEFT=1"
+findstr /r /i /c:"^ *enabled *[=:] *no" /c:"^ *enabled *[=:] *off" "%INSTALL_DIR%\fan_config_split.txt" >nul 2>&1 && set "LIMIT_LEFT="
+if defined LIMIT_LEFT (
+    echo NOTE: the laptop keeps its last battery charge limit after uninstalling. To charge
+    echo       normally again, close this window now, set "enabled = no" under [BATTERY] in
+    echo         "%INSTALL_DIR%\fan_config_split.txt"
+    echo       then run Fan-Control.exe from that folder once, and run Uninstall again.
+    echo.
+)
 echo Note: a restart is recommended so Windows unloads the WMI classes.
 echo.
 echo Press any key to remove "%INSTALL_DIR%" and finish.

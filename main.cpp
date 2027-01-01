@@ -775,17 +775,20 @@ static void ApplyChargeLimitIfDue() {
 
 // Switches to shutdown_limit (if there is one) right now: Windows gives us only
 // a couple of seconds before it sleeps or ends the process, so there is no next
-// control cycle to rely on. The laptop keeps the value while it is off.
+// control cycle to rely on. The laptop keeps the value while it is off. The last
+// try goes over a new WMI connection, in case the current one has died.
 static void ApplyAwayChargeLimit() {
     if (g_chargeLimits.away == fan::NO_CHARGE_LIMIT) return;
 
     g_chargeAway = true;
     RequestChargeLimit();
     for (int attempt = 0; attempt < 3 && g_charge.attemptsLeft > 0; attempt++) {
-        if (attempt > 0) Sleep(100);
+        if (attempt == 1) Sleep(100);
+        if (attempt == 2 && !WmiConnect()) break;
         g_charge.waitCycles = 0;
         ApplyChargeLimitIfDue();
     }
+    if (g_charge.attemptsLeft > 0) Log("battery: shutdown_limit could NOT be set (%d %%)", g_chargeLimits.away);
 }
 
 // ---------------------------------------------------------------------------
@@ -941,7 +944,9 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             // The session really is ending; we may be killed right after this returns.
             Log("session ending");
             HandBackFans(); // first: the fans matter more than the battery
-            ApplyAwayChargeLimit();
+            // Not when only this program is being closed (by an installer):
+            // the laptop stays on then.
+            if (!(lParam & ENDSESSION_CLOSEAPP)) ApplyAwayChargeLimit();
             g_bRunning = false;
         }
         return 0;
@@ -1128,6 +1133,11 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
             Log("fatal: CreateWindowEx failed (error %lu)", GetLastError());
             break;
         }
+
+        // Be asked last at shutdown (the default level is 0x280, higher goes
+        // first). If another program makes the user cancel it, we have then not
+        // yet given up the fans, switched to shutdown_limit and been closed.
+        SetProcessShutdownParameters(0x100, 0);
 
         hTimer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
         if (!hTimer) {
