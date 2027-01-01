@@ -733,8 +733,8 @@ static void LogStoredChargeLimit() {
 }
 
 // Sends the limit if it is due and reads it back. The policy goes first: the
-// stop level only counts while the policy is "custom". A failure is retried a
-// few times (see ChargeSchedule); it does not count towards a WMI reconnect.
+// stop level only counts while the policy is "custom". A failure is retried
+// (see ChargeSchedule); it does not count towards a WMI reconnect.
 static void ApplyChargeLimitIfDue() {
     if (!fan::ChargeAttemptDue(g_charge)) return;
 
@@ -759,9 +759,12 @@ static void ApplyChargeLimitIfDue() {
         }
     }
 
+    // Logged twice at most: the first failure and the switch to slow retries.
+    const int failuresBefore = g_charge.failures;
     fan::ChargeAttemptDone(g_charge, false);
-    if (g_charge.attemptsLeft == fan::CHARGE_LIMIT_ATTEMPTS - 1 || g_charge.attemptsLeft == 0) {
-        const char* const next = g_charge.attemptsLeft > 0 ? "retrying" : "giving up for now";
+    const bool slowNow = (g_charge.failures == fan::CHARGE_FAST_ATTEMPTS);
+    if (failuresBefore == 0 || (slowNow && failuresBefore < g_charge.failures)) {
+        const char* const next = slowNow ? "retrying every 5 minutes" : "retrying";
         if (!sent) {
             Log("battery: setting the charge limit to %d %% failed (hr=0x%08lX); %s",
                 limit, static_cast<unsigned long>(g_lastHr), next);
@@ -782,13 +785,13 @@ static void ApplyAwayChargeLimit() {
 
     g_chargeAway = true;
     RequestChargeLimit();
-    for (int attempt = 0; attempt < 3 && g_charge.attemptsLeft > 0; attempt++) {
+    for (int attempt = 0; attempt < 3 && g_charge.pending; attempt++) {
         if (attempt == 1) Sleep(100);
         if (attempt == 2 && !WmiConnect()) break;
         g_charge.waitCycles = 0;
         ApplyChargeLimitIfDue();
     }
-    if (g_charge.attemptsLeft > 0) Log("battery: shutdown_limit could NOT be set (%d %%)", g_chargeLimits.away);
+    if (g_charge.pending) Log("battery: shutdown_limit could NOT be set (%d %%)", g_chargeLimits.away);
 }
 
 // ---------------------------------------------------------------------------
@@ -946,7 +949,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             HandBackFans(); // first: the fans matter more than the battery
             // Not when only this program is being closed (by an installer):
             // the laptop stays on then.
-            if (!(lParam & ENDSESSION_CLOSEAPP)) ApplyAwayChargeLimit();
+            if (!(lParam & ENDSESSION_CLOSEAPP) || GetSystemMetrics(SM_SHUTTINGDOWN)) ApplyAwayChargeLimit();
             g_bRunning = false;
         }
         return 0;

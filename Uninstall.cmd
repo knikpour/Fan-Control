@@ -113,14 +113,15 @@ if defined KEEP_STATE (
     echo         saved DLL     "%BACKUP_DIR%"
     echo.
 )
-set "LIMIT_LEFT="
-findstr /r /i /c:"^ *limit" /c:"^ *shutdown_limit" "%INSTALL_DIR%\fan_config_split.txt" >nul 2>&1 && set "LIMIT_LEFT=1"
-findstr /r /i /c:"^ *enabled *[=:] *no" /c:"^ *enabled *[=:] *off" "%INSTALL_DIR%\fan_config_split.txt" >nul 2>&1 && set "LIMIT_LEFT="
-if defined LIMIT_LEFT (
-    echo NOTE: the laptop keeps its last battery charge limit after uninstalling. To charge
-    echo       normally again, close this window now, set "enabled = no" under [BATTERY] in
-    echo         "%INSTALL_DIR%\fan_config_split.txt"
-    echo       then run Fan-Control.exe from that folder once, and run Uninstall again.
+findstr /r /i /c:"^[^#;]*limit" /c:"^[^#;]*enabled" "%INSTALL_DIR%\fan_config_split.txt" >nul 2>&1
+if not errorlevel 1 (
+    echo NOTE: if you have set a battery charge limit, the laptop keeps it after
+    echo       uninstalling. To charge normally again, do this BEFORE you restart Windows
+    echo       ^(skip it if you already have^):
+    echo         1. Close this window now, without pressing a key.
+    echo         2. Set "enabled = no" under [BATTERY] in
+    echo            "%INSTALL_DIR%\fan_config_split.txt"
+    echo         3. Run Fan-Control.exe from that folder, then run Uninstall again.
     echo.
 )
 echo Note: a restart is recommended so Windows unloads the WMI classes.

@@ -436,26 +436,26 @@ inline bool ChargeLimitMatches(int limit, int policy, int stop) {
 }
 
 // When to send the limit: at once when requested, then after 1, 2, 4 ... cycles
-// for as long as it fails, and not at all once it worked or the tries ran out.
-constexpr int CHARGE_LIMIT_ATTEMPTS = 6;     // about a minute in total
+// for as long as it fails (about a minute in total), and from then on every 5
+// minutes. Once it worked there is nothing left to do. It never gives up: the
+// laptop could otherwise stay on shutdown_limit while it is in use.
+constexpr int CHARGE_FAST_ATTEMPTS = 6;
+constexpr int CHARGE_SLOW_RETRY_CYCLES = 150;
 
 struct ChargeSchedule {
-    int attemptsLeft = 0;     // 0 = nothing to do
+    bool pending = false;     // false = nothing to do
+    int failures = 0;         // failed tries since the request
     int waitCycles = 0;       // cycles to skip before the next try
 };
 
 inline void RequestCharge(ChargeSchedule& s, int limit) {
-    if (limit == NO_CHARGE_LIMIT) {
-        s = ChargeSchedule{}; // also drops a request that was still being retried
-        return;
-    }
-    s.attemptsLeft = CHARGE_LIMIT_ATTEMPTS;
-    s.waitCycles = 0;
+    s = ChargeSchedule{}; // also drops a request that was still being retried
+    s.pending = (limit != NO_CHARGE_LIMIT);
 }
 
 // Called once per cycle: true if the limit should be sent now.
 inline bool ChargeAttemptDue(ChargeSchedule& s) {
-    if (s.attemptsLeft <= 0) return false;
+    if (!s.pending) return false;
     if (s.waitCycles > 0) {
         s.waitCycles--;
         return false;
@@ -465,11 +465,12 @@ inline bool ChargeAttemptDue(ChargeSchedule& s) {
 
 inline void ChargeAttemptDone(ChargeSchedule& s, bool succeeded) {
     if (succeeded) {
-        s.attemptsLeft = 0;
+        s = ChargeSchedule{};
         return;
     }
-    s.attemptsLeft--;
-    s.waitCycles = (1 << (CHARGE_LIMIT_ATTEMPTS - 1 - s.attemptsLeft)) - 1;
+    if (s.failures < CHARGE_FAST_ATTEMPTS) s.failures++;
+    const int cycles = (s.failures < CHARGE_FAST_ATTEMPTS) ? (1 << (s.failures - 1)) : CHARGE_SLOW_RETRY_CYCLES;
+    s.waitCycles = cycles - 1;
 }
 
 // ---------------------------------------------------------------------------

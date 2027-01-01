@@ -339,20 +339,28 @@ static void TestChargeSchedule() {
     fan::ChargeAttemptDone(s, true);
     for (int i = 0; i < 200; i++) CHECK(!fan::ChargeAttemptDue(s));
 
-    // Failure: tried on these cycles only, then given up. Twice, because a
-    // new request (resume, reconnect) must start the whole schedule again.
-    const int expected[] = { 0, 1, 3, 7, 15, 31 };
+    // Failure: tried on these cycles only, slowly from the sixth on. Twice,
+    // because a new request (resume, reconnect) must start the whole schedule again.
+    const int expected[] = { 0, 1, 3, 7, 15, 31, 181, 331, 481 };
     for (int round = 0; round < 2; round++) {
         fan::RequestCharge(s, 60);
         int tries = 0;
-        for (int cycle = 0; cycle < 200; cycle++) {
+        for (int cycle = 0; cycle < 600; cycle++) {
             if (!fan::ChargeAttemptDue(s)) continue;
-            CHECK(tries < 6 && expected[tries] == cycle);
+            CHECK(tries < 9 && expected[tries] == cycle);
             tries++;
             fan::ChargeAttemptDone(s, false);
         }
-        CHECK_EQ(tries, 6);
+        CHECK_EQ(tries, 9);
     }
+
+    // It never gives up, and a late success ends it.
+    for (int cycle = 0; cycle < 100000; cycle++) if (fan::ChargeAttemptDue(s)) fan::ChargeAttemptDone(s, false);
+    int wait = 0;
+    while (!fan::ChargeAttemptDue(s) && wait < 1000) wait++;
+    CHECK(wait < fan::CHARGE_SLOW_RETRY_CYCLES);
+    fan::ChargeAttemptDone(s, true);
+    for (int i = 0; i < 1000; i++) CHECK(!fan::ChargeAttemptDue(s));
 
     // A request in the middle of a wait is acted on at once.
     fan::RequestCharge(s, 60);

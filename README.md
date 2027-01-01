@@ -19,7 +19,9 @@ CPU fan and its first GPU sensor (`getGpuTemp1`) for the GPU fan. The second GPU
 
 ## Install
 
-1. Build the **Release | x64** configuration in Visual Studio.
+1. Download `Fan-Control.7z` from the
+   [releases page](https://github.com/knikpour/Fan-Control/releases) and unpack it, or build
+   the **Release | x64** configuration in Visual Studio.
 2. Right-click `Install.cmd` and choose **Run as administrator**.
 3. Restart when asked. The first install needs a restart before Windows exposes the WMI
    classes; the installer only starts the program straight away when it can actually run.
@@ -107,7 +109,7 @@ With the values above the battery charges to 20 % at most while you use the lapt
 - Without a `limit`, `shutdown_limit` or `enabled = no` line the program does not touch the
   battery settings.
 - `limit` is set at start-up, after sleep and after a WMI reconnect, then read back. If it
-  cannot be confirmed it is retried for about a minute.
+  cannot be confirmed it is retried for about a minute, then every 5 minutes until it works.
 - `shutdown_limit` is set when Windows announces sleep, hibernation, shutdown, restart or
   sign-out. It then stays in force until the program runs again, so also at the sign-in
   screen. It is not set if the laptop loses power or is forced off, if the program is not
